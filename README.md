@@ -8,7 +8,7 @@
 
 - Small c project to capture monitor screenshot using jxl image codec on windows.
   
-> The entire idea here is to build a screenshot app using jxl  to achieve great compression and good quality unlike jpeg which give bad quality and bad colors and png has mid compression
+> The entire idea here is to build a screenshot app using jxl to achieve great compression and good quality unlike jpeg which give bad quality and bad colors and png has mid compression
 
 ## How to use
 
@@ -22,8 +22,9 @@
 - also there is HDR support too, alongside DPI and colors support, and multi-monitor.
 
 ## Recommended Applications for JXL
-
-- **Microsoft Photos** & **BandiView Pro** : For HDR , Checkout [#9](https://github.com/azizr12/jxlshot/issues/9)
 - **[JPEGView_L](https://github.com/KrokusPokus/JPEGView_L)** : For Speed & SDR
+- **[XL-View](https://github.com/andrinbr/xl-view)**: For HDR JXL Only
+- **[Deneb](https://github.com/embistel/Deneb)** : For HDR/SDR & Speed
+- **Microsoft Photos** & **BandiView Pro** : For HDR , Checkout [#9](https://github.com/azizr12/jxlshot/issues/9)
 
 ***. . .***
