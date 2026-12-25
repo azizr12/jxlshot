@@ -17,9 +17,11 @@
 
 - there is also keyboard shortcut you either press **`Print Screen`** key to capture full screenshot or **`Ctrl` + `Print Screen`** to pick a region to screenshot or use them from tray menu(you have the freedom to change combo keys from settings)
 
-- and it has also config for controlling lossy compression or keep lossless as default from setttings (Effort 7 is recommended)
+- and it has also config for controlling lossy compression or keep lossless as default from setttings (Effort 1 is the default for fast screenshots)
 
 - also there is HDR support too, alongside DPI and colors support, and multi-monitor.
+
+- HDR output is 10-bit by default for smaller files, with an optional 16-bit mode in Settings.
 
 ## Recommended Applications for JXL
 - **[JPEGView_L](https://github.com/KrokusPokus/JPEGView_L)** : For Speed & SDR

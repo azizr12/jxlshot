@@ -308,7 +308,13 @@ static void gui_layout_children(HWND hwnd) {
     int x = L.margin;
     for (int i = 0; i < GUI_BTN_COUNT; i++) {
         HWND hb = GetDlgItem(hwnd, kGuiButtons[i].id);
-        if (hb) MoveWindow(hb, x, L.btnTop, L.btnW, L.btnH, TRUE);
+        if (hb) {
+            // Reposition without redrawing every button mid-resize;
+            // the final frame is repainted once after the new layout is in place.
+            SetWindowPos(hb, NULL, x, L.btnTop, L.btnW, L.btnH,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            InvalidateRect(hb, NULL, FALSE);
+        }
         x += L.btnW + L.gap;
     }
 }
@@ -378,6 +384,64 @@ static ARGB gui_argb(COLORREF c) {
          | ((ARGB)GetRValue(c) << 16)
          | ((ARGB)GetGValue(c) << 8)
          |  (ARGB)GetBValue(c);
+}
+
+// Anti-aliased radio indicator for the Settings window.
+// GDI Ellipse leaves hard stair-stepped edges on a circle, so draw it with GDI+ paths/AA.
+static void gui_draw_radio_smooth(HDC dc, int cx, int cy, int radius,
+                                  BOOL selected, COLORREF color) {
+    if (radius <= 0) return;
+
+    if (gui_gdip_start()) {
+        GpGraphics *g = NULL;
+        if (GdipCreateFromHDC(dc, &g) == 0 && g) {
+            GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            GdipSetPixelOffsetMode(g, PixelOffsetModeHighQuality);
+
+            REAL r = (REAL)radius;
+            REAL x = (REAL)cx - r;
+            REAL y = (REAL)cy - r;
+
+            GpPen *pen = NULL;
+            if (GdipCreatePen1(gui_argb(color), selected ? 1.8f : 1.3f,
+                               UnitPixel, &pen) == 0 && pen) {
+                GdipSetPenLineJoin(pen, LineJoinRound);
+                GdipDrawEllipse(g, pen, x, y, r * 2.0f, r * 2.0f);
+                GdipDeletePen(pen);
+            }
+
+            if (selected) {
+                REAL ir = r * 0.5f;
+                GpSolidFill *dot = NULL;
+                if (GdipCreateSolidFill(gui_argb(color), &dot) == 0 && dot) {
+                    GdipFillEllipse(g, dot, (REAL)cx - ir, (REAL)cy - ir,
+                                    ir * 2.0f, ir * 2.0f);
+                    GdipDeleteBrush(dot);
+                }
+            }
+
+            GdipDeleteGraphics(g);
+            return;
+        }
+    }
+
+    // Fallback when GDI+ is unavailable.
+    HPEN pen = CreatePen(PS_SOLID, selected ? 2 : 1, color);
+    HPEN oldPen = (HPEN)SelectObject(dc, pen);
+    HBRUSH oldBrush = (HBRUSH)SelectObject(dc, GetStockObject(NULL_BRUSH));
+    Ellipse(dc, cx - radius, cy - radius, cx + radius + 1, cy + radius + 1);
+    if (selected) {
+        HBRUSH dot = CreateSolidBrush(color);
+        SelectObject(dc, dot);
+        int ir = radius / 2;
+        Ellipse(dc, cx - ir, cy - ir, cx + ir + 1, cy + ir + 1);
+        SelectObject(dc, oldBrush);
+        DeleteObject(dot);
+    } else {
+        SelectObject(dc, oldBrush);
+    }
+    SelectObject(dc, oldPen);
+    DeleteObject(pen);
 }
 
 static void gui_round_rect_smooth(HDC dc, const RECT *rc, int radius,
@@ -572,8 +636,25 @@ static void gui_draw_icon(HDC dc, int id, int cx, int cy, COLORREF col, float sc
 }
 
 static void gui_draw_button(LPDRAWITEMSTRUCT di) {
-    HDC dc = di->hDC;
     RECT rc = di->rcItem;
+    int bw = rc.right - rc.left, bh = rc.bottom - rc.top;
+
+    // Render the whole card off-screen and blit it once
+    // drawing the rounded fill, border, icon and label straight to the button DC
+    // let the button flash its old/background pixels during hover and resize repaints.
+    HDC     mem = NULL;
+    HBITMAP bmp = NULL, oldBmp = NULL;
+    if (bw > 0 && bh > 0) {
+        mem = CreateCompatibleDC(di->hDC);
+        if (mem) {
+            bmp = CreateCompatibleBitmap(di->hDC, bw, bh);
+            if (bmp) oldBmp = (HBITMAP)SelectObject(mem, bmp);
+            else { DeleteDC(mem); mem = NULL; }
+        }
+    }
+    HDC dc = mem ? mem : di->hDC;
+    RECT drc = { 0, 0, bw, bh };
+    if (mem) rc = drc;
     int id = (int)di->CtlID;
     BOOL hot = (g_guiHoverBtn == di->hwndItem);
     BOOL down = (di->itemState & ODS_SELECTED) != 0;
@@ -638,6 +719,13 @@ static void gui_draw_button(LPDRAWITEMSTRUCT di) {
 
     SelectObject(dc, old);
     if (labelFont != g_guiCardFont) DeleteObject(labelFont);
+
+    if (mem) {
+        BitBlt(di->hDC, 0, 0, bw, bh, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+    }
 }
 
 // Hover tracking and Escape forwarding for the owner-drawn buttons.
@@ -645,6 +733,8 @@ static LRESULT CALLBACK GuiBtnSubclass(HWND h, UINT m, WPARAM w, LPARAM l,
                                       UINT_PTR id, DWORD_PTR ref) {
     (void)ref;
     switch (m) {
+        case WM_ERASEBKGND:
+            return 1; // WM_DRAWITEM paints the whole button; no background flash
         case WM_MOUSEMOVE:
             if (g_guiHoverBtn != h) {
                 g_guiHoverBtn = h;
@@ -875,13 +965,29 @@ static LRESULT CALLBACK GuiWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         case WM_PAINT: {
             PAINTSTRUCT ps;
-            HDC dc = BeginPaint(hwnd, &ps);
+            HDC out = BeginPaint(hwnd, &ps);
+
+            RECT crc;
+            GetClientRect(hwnd, &crc);
+            int cw = crc.right - crc.left, ch = crc.bottom - crc.top;
+
+            // GDI painting straight to the window showed intermediate frames while
+            HDC     mem = NULL;
+            HBITMAP bmp = NULL, oldBmp = NULL;
+            if (cw > 0 && ch > 0) {
+                mem = CreateCompatibleDC(out);
+                if (mem) {
+                    bmp = CreateCompatibleBitmap(out, cw, ch);
+                    if (bmp) oldBmp = (HBITMAP)SelectObject(mem, bmp);
+                    else { DeleteDC(mem); mem = NULL; }
+                }
+            }
+            HDC dc = mem ? mem : out;
 
             GuiLayout L;
             gui_get_layout(hwnd, &L);
 
-            RECT rc;
-            GetClientRect(hwnd, &rc);
+            RECT rc = crc;
             FillRect(dc, &rc, g_guiBgBrush);
 
             SetBkMode(dc, TRANSPARENT);
@@ -932,6 +1038,12 @@ static LRESULT CALLBACK GuiWindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                                   FALSE, 0, GUI_TEXT, L.dpi);
 
             SelectObject(dc, oldFont);
+            if (mem) {
+                BitBlt(out, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, oldBmp);
+                DeleteObject(bmp);
+                DeleteDC(mem);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }

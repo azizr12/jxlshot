@@ -241,20 +241,23 @@ static void format_hotkey_string(UINT vk, UINT mod, wchar_t *out, size_t out_siz
 #define IDC_DISABLE_HOOK 209
 #define IDC_SETPATH      210
 #define IDC_PREVIEW      211
+#define IDC_HDR_BITS_10  212
+#define IDC_HDR_BITS_16  213
 
 // Design metrics at 96 DPI. g_hkDpi holds the DPI of the monitor the window is
 // on and hk_*() scale these for the actual window.
 #define HK_W        300
-#define HK_H        500
+#define HK_H        542
 #define HK_TITLE_H  40
 #define HK_Y_HEAD   178
 #define HK_Y_LOSS   198
 #define HK_Y_DIST   240
 #define HK_Y_EFF    282
-#define HK_Y_SYS    324
-#define HK_Y_EXPORT 344
-#define HK_Y_PREVIEW 384
-#define HK_Y_HOOK   424
+#define HK_Y_BITS   324
+#define HK_Y_SYS    366
+#define HK_Y_EXPORT 386
+#define HK_Y_PREVIEW 426
+#define HK_Y_HOOK   466
 #define HK_ROW_H    34
 #define HK_STEP_W   34
 #define HK_VAL_W    64
@@ -265,6 +268,8 @@ static void format_hotkey_string(UINT vk, UINT mod, wchar_t *out, size_t out_siz
 
 static void gui_draw_close_button(HDC dc, const RECT *rc, int state, BOOL fillIdle,
                                   COLORREF idleBg, COLORREF idleFg, int dpi);
+static void gui_draw_radio_smooth(HDC dc, int cx, int cy, int radius,
+                                  BOOL selected, COLORREF color);
 
 static int g_hkDpi = 96;
 
@@ -344,9 +349,11 @@ static void jxl_save_settings(void) {
     WritePrivateProfileStringW(L"Capture", L"Distance", s, g_ini_path);
     _snwprintf(s, 32, L"%d", g_cfg.effort);
     WritePrivateProfileStringW(L"Capture", L"Effort", s, g_ini_path);
+    _snwprintf(s, 32, L"%d", g_cfg.bit_depth);
+    WritePrivateProfileStringW(L"Capture", L"BitDepth", s, g_ini_path);
     WritePrivateProfileStringW(L"Capture", L"ShowPreview", g_cfg.show_preview ? L"1" : L"0", g_ini_path);
-    dbg("settings changed: effort=%d lossless=%d distance=%.2f",
-        g_cfg.effort, g_cfg.lossless, g_cfg.distance);
+    dbg("settings changed: effort=%d bit_depth=%d lossless=%d distance=%.2f",
+        g_cfg.effort, g_cfg.bit_depth, g_cfg.lossless, g_cfg.distance);
     gui_refresh(); // repaint the main window's status line / capture hints
 }
 
@@ -379,6 +386,8 @@ static void hk_refresh_buttons(HWND hwnd) {
     SetWindowTextW(GetDlgItem(hwnd, IDC_DIST_UP), L"+");
     SetWindowTextW(GetDlgItem(hwnd, IDC_EFF_DN),  L"\u2212");
     SetWindowTextW(GetDlgItem(hwnd, IDC_EFF_UP),  L"+");
+    SetWindowTextW(GetDlgItem(hwnd, IDC_HDR_BITS_10), L"10-bit");
+    SetWindowTextW(GetDlgItem(hwnd, IDC_HDR_BITS_16), L"16-bit");
     EnableWindow(GetDlgItem(hwnd, IDC_DIST_DN), !g_cfg.lossless);
     EnableWindow(GetDlgItem(hwnd, IDC_DIST_UP), !g_cfg.lossless);
     
@@ -388,8 +397,8 @@ static void hk_refresh_buttons(HWND hwnd) {
 
 
     {
-        int ids[] = { IDC_LOSSLESS, IDC_SETPATH, IDC_PREVIEW, IDC_DIST_DN, IDC_DIST_UP, IDC_EFF_DN, IDC_EFF_UP, IDC_DISABLE_HOOK };
-        for (int i = 0; i < 8; i++) {
+        int ids[] = { IDC_LOSSLESS, IDC_SETPATH, IDC_PREVIEW, IDC_DIST_DN, IDC_DIST_UP, IDC_EFF_DN, IDC_EFF_UP, IDC_HDR_BITS_10, IDC_HDR_BITS_16, IDC_DISABLE_HOOK };
+        for (int i = 0; i < 10; i++) {
             InvalidateRect(GetDlgItem(hwnd, ids[i]), NULL, FALSE);
         }
     }
@@ -414,8 +423,24 @@ static void hk_end_capture(HWND hwnd) {
 }
 
 static void hk_draw_button(LPDRAWITEMSTRUCT di) {
-    HDC dc = di->hDC;
-    RECT rc = di->rcItem;
+    HDC out = di->hDC;
+    int bw = di->rcItem.right - di->rcItem.left;
+    int bh = di->rcItem.bottom - di->rcItem.top;
+
+    // Render off-screen, then blit once so hover/theme/resize repaints never
+    // show the button's background or partially drawn content.
+    HDC     mem = NULL;
+    HBITMAP bmp = NULL, oldBmp = NULL;
+    if (bw > 0 && bh > 0) {
+        mem = CreateCompatibleDC(out);
+        if (mem) {
+            bmp = CreateCompatibleBitmap(out, bw, bh);
+            if (bmp) oldBmp = (HBITMAP)SelectObject(mem, bmp);
+            else { DeleteDC(mem); mem = NULL; }
+        }
+    }
+    HDC dc = mem ? mem : out;
+    RECT rc = { 0, 0, bw, bh };
     int id = (int)di->CtlID;
     BOOL hot = (g_hkHoverBtn == di->hwndItem);
     BOOL down = (di->itemState & ODS_SELECTED) != 0;
@@ -424,16 +449,54 @@ static void hk_draw_button(LPDRAWITEMSTRUCT di) {
                   (id == IDC_HK_REGION && g_catcher_target == 2) ||
                   (id == IDC_LOSSLESS && g_cfg.lossless) ||
                   (id == IDC_PREVIEW && g_cfg.show_preview) ||
+                  (id == IDC_HDR_BITS_10 && g_cfg.bit_depth == 10) ||
+                  (id == IDC_HDR_BITS_16 && g_cfg.bit_depth == 16) ||
                   (id == IDC_DISABLE_HOOK && g_cfg.disable_keyboard_hook == 0);
 
     // Same caption button as the strip and About.
     if (id == IDC_HK_CLOSE) {
         gui_draw_close_button(dc, &rc, down ? 2 : (hot ? 1 : 0), TRUE, HK_BG, HK_TEXT,
                               g_hkDpi);
-        return;
+        goto flush;
     }
 
     COLORREF bg = dis ? HK_BTN : (down ? HK_BTN_DOWN : (hot ? HK_BTN_HOT : HK_BTN));
+
+    // HDR bit depth options are radio-style buttons: a circular indicator plus
+    // the label, so the selected choice is obvious at a glance.
+    if (id == IDC_HDR_BITS_10 || id == IDC_HDR_BITS_16) {
+        BOOL selected = active;
+
+        // Clear the whole off-screen surface before drawing. The fresh
+        // compatible bitmap starts black, and leaving it uncleared showed up
+        // as black edges around the radio option when it was not hovered.
+        HBRUSH rb = CreateSolidBrush(HK_BG);
+        FillRect(dc, &rc, rb);
+        DeleteObject(rb);
+        if (hot || down) {
+            HBRUSH hb = CreateSolidBrush(bg);
+            FillRect(dc, &rc, hb);
+            DeleteObject(hb);
+        }
+
+        int d  = hk_s(16);
+        int r  = d / 2;
+        int cx = rc.left + hk_s(10) + r;
+        int cy = (rc.top + rc.bottom) / 2;
+
+        gui_draw_radio_smooth(dc, cx, cy, r, selected,
+                              selected ? HK_ACCENT : HK_DIM);
+
+        wchar_t txt[192];
+        GetWindowTextW(di->hwndItem, txt, 192);
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, selected ? HK_ACCENT : HK_TEXT);
+        RECT tr = { cx + r + hk_s(6), rc.top, rc.right - hk_s(2), rc.bottom };
+        HFONT of = (HFONT)SelectObject(dc, g_hkFont);
+        DrawTextW(dc, txt, -1, &tr, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_END_ELLIPSIS);
+        SelectObject(dc, of);
+        goto flush;
+    }
 
     HBRUSH b = CreateSolidBrush(bg);
     FillRect(dc, &rc, b);
@@ -451,11 +514,21 @@ static void hk_draw_button(LPDRAWITEMSTRUCT di) {
     HFONT of = (HFONT)SelectObject(dc, g_hkFont);
     DrawTextW(dc, txt, -1, &rc, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
     SelectObject(dc, of);
+
+flush:
+    if (mem) {
+        BitBlt(out, 0, 0, bw, bh, mem, 0, 0, SRCCOPY);
+        SelectObject(mem, oldBmp);
+        DeleteObject(bmp);
+        DeleteDC(mem);
+    }
 }
 
 static LRESULT CALLBACK HkBtnSubclass(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR ref) {
     (void)ref;
     switch (m) {
+        case WM_ERASEBKGND:
+            return 1; // WM_DRAWITEM paints the whole button; no background flash
         case WM_MOUSEMOVE:
             if (g_hkHoverBtn != h) {
                 g_hkHoverBtn = h;
@@ -508,6 +581,8 @@ static void hk_layout_children(HWND hwnd) {
     int bw = hk_w() - 2 * m;
     int row = hk_s(HK_ROW_H);
     int step = hk_s(HK_STEP_W);
+    int bits_x = m + hk_s(84);
+    int bits_w = (hk_w() - m - bits_x - hk_s(8)) / 2;
 
     struct { int id; int x, y, w, h; } b[] = {
         { IDC_HK_FULL,      m, hk_s(48),  bw, hk_s(38) },
@@ -519,6 +594,8 @@ static void hk_layout_children(HWND hwnd) {
         { IDC_DIST_UP,      hk_up_x(), hk_s(HK_Y_DIST), step, row },
         { IDC_EFF_DN,       hk_dn_x(), hk_s(HK_Y_EFF),  step, row },
         { IDC_EFF_UP,       hk_up_x(), hk_s(HK_Y_EFF),  step, row },
+        { IDC_HDR_BITS_10,  bits_x, hk_s(HK_Y_BITS), bits_w, row },
+        { IDC_HDR_BITS_16,  bits_x + bits_w + hk_s(8), hk_s(HK_Y_BITS), bits_w, row },
         { IDC_SETPATH,      m, hk_s(HK_Y_EXPORT),  bw, row },
         { IDC_PREVIEW,      m, hk_s(HK_Y_PREVIEW), bw, row },
         { IDC_DISABLE_HOOK, m, hk_s(HK_Y_HOOK),    bw, row },
@@ -526,8 +603,11 @@ static void hk_layout_children(HWND hwnd) {
 
     for (int i = 0; i < (int)(sizeof(b) / sizeof(b[0])); i++) {
         HWND hb = GetDlgItem(hwnd, b[i].id);
-        if (hb) SetWindowPos(hb, NULL, b[i].x, b[i].y, b[i].w, b[i].h,
-                             SWP_NOZORDER | SWP_NOACTIVATE);
+        if (hb) {
+            SetWindowPos(hb, NULL, b[i].x, b[i].y, b[i].w, b[i].h,
+                         SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+            InvalidateRect(hb, NULL, FALSE);
+        }
     }
 }
 
@@ -542,6 +622,7 @@ static LRESULT CALLBACK CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             static const int ids[] = {
                 IDC_HK_FULL, IDC_HK_REGION, IDC_HK_CLOSE, IDC_LOSSLESS,
                 IDC_DIST_DN, IDC_DIST_UP, IDC_EFF_DN, IDC_EFF_UP,
+                IDC_HDR_BITS_10, IDC_HDR_BITS_16,
                 IDC_SETPATH, IDC_PREVIEW, IDC_DISABLE_HOOK
             };
             for (int i = 0; i < (int)(sizeof(ids) / sizeof(ids[0])); i++) {
@@ -572,8 +653,21 @@ static LRESULT CALLBACK CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
         }
 
         case WM_PAINT: {
-            PAINTSTRUCT ps; HDC dc = BeginPaint(hwnd, &ps);
+            PAINTSTRUCT ps; HDC out = BeginPaint(hwnd, &ps);
             RECT rc; GetClientRect(hwnd, &rc);
+            int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+
+            HDC     mem = NULL;
+            HBITMAP bmp = NULL, oldBmp = NULL;
+            if (cw > 0 && ch > 0) {
+                mem = CreateCompatibleDC(out);
+                if (mem) {
+                    bmp = CreateCompatibleBitmap(out, cw, ch);
+                    if (bmp) oldBmp = (HBITMAP)SelectObject(mem, bmp);
+                    else { DeleteDC(mem); mem = NULL; }
+                }
+            }
+            HDC dc = mem ? mem : out;
             HBRUSH bg = CreateSolidBrush(HK_BG); FillRect(dc, &rc, bg); DeleteObject(bg);
             HBRUSH bd = CreateSolidBrush(HK_BORDER); FrameRect(dc, &rc, bd); DeleteObject(bd);
 
@@ -623,6 +717,11 @@ static LRESULT CALLBACK CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             _snwprintf(vbuf, 32, L"%d", g_cfg.effort);
             DrawTextW(dc, vbuf, -1, &vr, DT_SINGLELINE | DT_VCENTER | DT_CENTER);
 
+            int yBits = hk_s(HK_Y_BITS);
+            lr.top = yBits; lr.bottom = yBits + row;
+            SetTextColor(dc, HK_TEXT);
+            DrawTextW(dc, L"Bit Depth", -1, &lr, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
+
             SelectObject(dc, g_hkFontSmall);
             SetTextColor(dc, HK_DIM);
             RECT hs = { m, ySys, W - m, ySys + hk_s(16) };
@@ -645,6 +744,12 @@ static LRESULT CALLBACK CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
             DrawTextW(dc, L" file for more infos", -1, &info, DT_SINGLELINE | DT_VCENTER | DT_LEFT);
 
             SelectObject(dc, of);
+            if (mem) {
+                BitBlt(out, 0, 0, cw, ch, mem, 0, 0, SRCCOPY);
+                SelectObject(mem, oldBmp);
+                DeleteObject(bmp);
+                DeleteDC(mem);
+            }
             EndPaint(hwnd, &ps);
             return 0;
         }
@@ -707,6 +812,20 @@ static LRESULT CALLBACK CatcherWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARA
                 case IDC_EFF_UP:
                     if (g_cfg.effort < 10) g_cfg.effort++;
                     jxl_save_settings(); hk_refresh_buttons(hwnd); break;
+
+                case IDC_HDR_BITS_10:
+                    if (g_cfg.bit_depth != 10) {
+                        g_cfg.bit_depth = 10;
+                        jxl_save_settings();
+                    }
+                    hk_refresh_buttons(hwnd); break;
+
+                case IDC_HDR_BITS_16:
+                    if (g_cfg.bit_depth != 16) {
+                        g_cfg.bit_depth = 16;
+                        jxl_save_settings();
+                    }
+                    hk_refresh_buttons(hwnd); break;
 
                 case IDC_SETPATH:
                     // Folder picker lives here now; the main strip only opens
@@ -868,7 +987,7 @@ static void execute_hotkey_settings(HWND hwnd) {
     int y = mi.rcWork.top  + ((mi.rcWork.bottom - mi.rcWork.top) - h) / 2;
 
     g_hwnd_catcher = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"JxlShotCatcherClass",
-        L"Settings", WS_POPUP, x, y, w, h, NULL, NULL, GetModuleHandle(NULL), NULL);
+        L"Settings", WS_POPUP | WS_CLIPCHILDREN, x, y, w, h, NULL, NULL, GetModuleHandle(NULL), NULL);
 
     if (g_hwnd_catcher) {
         // PotPlayer style: open beside the main strip, never on top of it.

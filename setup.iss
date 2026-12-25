@@ -1,5 +1,5 @@
 #define MyAppName "jxlshot"
-#define MyAppVersion "2.5.3"
+#define MyAppVersion "2.5.4"
 #define MyAppPublisher "azizr12"
 #define MyAppURL "https://github.com/azizr12/jxlshot"
 #define MyAppExeName "jxlshot_tray.exe"

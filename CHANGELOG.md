@@ -1,3 +1,8 @@
+v2.5.4 - 25 December 2026
+- HDR JPEG XL output is now 10-bit by default [#11](https://github.com/azizr12/jxlshot/issues/11)
+- encoder effort now defaults to 3 for faster screenshots
+
+
 v2.5.3 - 27 November 2026
 - fixed multimonitor naming issue
 

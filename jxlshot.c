@@ -69,8 +69,10 @@ typedef struct {
     int     lossless;
     float   distance;
     int     effort;
-// JXL encoder effort 1..10 (higher = smaller file, slower)
+// JXL encoder effort 1..10 (higher = smaller file).
 // effort 11 is "expert" not safe to use i guess
+    int     bit_depth;
+// HDR JPEG XL output bit depth: 10 (default) or 16. SDR stays 8-bit.
     int     blank_check_mode; 
 // 1=16 samples (4x4), 2=256 samples (16x16), 3=ALL pixels
     int     multimonitor; // 0 = focusmonitor, 1 = separateimages
@@ -137,7 +139,8 @@ static void ensure_default_ini(void) {
     const wchar_t *ini_path = g_ini_path;
 
     int needs_refresh = 0;
-    wchar_t val_debug[64] = L"0", val_lossless[64] = L"1", val_distance[64] = L"1.0", val_effort[64] = L"7";
+    wchar_t val_debug[64] = L"0", val_lossless[64] = L"1", val_distance[64] = L"1.0", val_effort[64] = L"1";
+    wchar_t val_bitdepth[64] = L"10";
     wchar_t val_export[MAX_PATH] = L"", val_hk_fvk[64] = L"44", val_hk_fmod[64] = L"0";
     wchar_t val_hk_rvk[64] = L"44", val_hk_rmod[64] = L"2", val_blank[64] = L"2";
     wchar_t val_multi[64] = L"focusmonitor", val_hook[64] = L"0", val_dark[64] = L"1";
@@ -149,7 +152,8 @@ static void ensure_default_ini(void) {
         ini_ensure_key(ini_path, L"Debug",           L"0");
         ini_ensure_key(ini_path, L"Lossless",        L"1");
         ini_ensure_key(ini_path, L"Distance",        L"1.0");
-        ini_ensure_key(ini_path, L"Effort",          L"7");
+        ini_ensure_key(ini_path, L"Effort",          L"3");
+        ini_ensure_key(ini_path, L"BitDepth",        L"10");
         ini_ensure_key(ini_path, L"ExportPath",      L"");
         ini_ensure_key(ini_path, L"HotkeyFullVK",    L"44");
         ini_ensure_key(ini_path, L"HotkeyFullMod",   L"0");
@@ -170,7 +174,8 @@ static void ensure_default_ini(void) {
             GetPrivateProfileStringW(L"Capture", L"Debug", L"0", val_debug, 64, ini_path);
             GetPrivateProfileStringW(L"Capture", L"Lossless", L"1", val_lossless, 64, ini_path);
             GetPrivateProfileStringW(L"Capture", L"Distance", L"1.0", val_distance, 64, ini_path);
-            GetPrivateProfileStringW(L"Capture", L"Effort", L"7", val_effort, 64, ini_path);
+            GetPrivateProfileStringW(L"Capture", L"Effort", L"3", val_effort, 64, ini_path);
+            GetPrivateProfileStringW(L"Capture", L"BitDepth", L"10", val_bitdepth, 64, ini_path);
             GetPrivateProfileStringW(L"Capture", L"ExportPath", L"", val_export, MAX_PATH, ini_path);
             GetPrivateProfileStringW(L"Capture", L"HotkeyFullVK", L"44", val_hk_fvk, 64, ini_path);
             GetPrivateProfileStringW(L"Capture", L"HotkeyFullMod", L"0", val_hk_fmod, 64, ini_path);
@@ -208,8 +213,10 @@ static void ensure_default_ini(void) {
 // distance only work if the encoding is lossy
         L";   Lossless       : If set to 1, strictly forces true lossless (overrides Distance).\n"
         L";                    If set to 0, the encoder uses the 'Distance' value above.\n"
-        L";   Effort         : Encoder effort 1-10 (default 7). Lower = faster capture/save,\n"
+        L";   Effort         : Encoder effort 1-10 (default 3). Lower = faster capture/save,\n"
         L";                      higher = smaller file but much slower encoding.\n"
+        L";   BitDepth       : HDR output bit depth: 10 (default) or 16 (huge files).\n"
+        L";                      SDR output is always 8-bit.\n"
         L";\n"
         L"; [General Settings]\n"
         L";   Debug          : 1 = Enable debug logging; 0 = Disable.\n"
@@ -240,7 +247,8 @@ static void ensure_default_ini(void) {
         L"Debug=0\n"
         L"Lossless=1\n"
         L"Distance=1.0\n"
-        L"Effort=7\n"
+        L"Effort=3\n"
+        L"BitDepth=10\n"
         L"ExportPath=\n"
         L"HotkeyFullVK=44\n"
         L"HotkeyFullMod=0\n"
@@ -284,6 +292,7 @@ static void ensure_default_ini(void) {
         WritePrivateProfileStringW(L"Capture", L"Lossless", val_lossless, ini_path);
         WritePrivateProfileStringW(L"Capture", L"Distance", val_distance, ini_path);
         WritePrivateProfileStringW(L"Capture", L"Effort", val_effort, ini_path);
+        WritePrivateProfileStringW(L"Capture", L"BitDepth", val_bitdepth, ini_path);
         WritePrivateProfileStringW(L"Capture", L"ExportPath", val_export, ini_path);
         WritePrivateProfileStringW(L"Capture", L"HotkeyFullVK", val_hk_fvk, ini_path);
         WritePrivateProfileStringW(L"Capture", L"HotkeyFullMod", val_hk_fmod, ini_path);
@@ -351,9 +360,11 @@ static void init_config(void) {
     g_cfg.debug_enabled = get_cfg_int(L"Debug", 1, ini_path);
     g_cfg.lossless = get_cfg_int(L"Lossless", 1, ini_path);
     g_cfg.blank_check_mode = get_cfg_int(L"BlankCheckMode", 2, ini_path);
-    g_cfg.effort = get_cfg_int(L"Effort", 7, ini_path);
+    g_cfg.effort = get_cfg_int(L"Effort", 3, ini_path);
     if (g_cfg.effort < 1)  g_cfg.effort = 1;
     if (g_cfg.effort > 10) g_cfg.effort = 10;
+    g_cfg.bit_depth = get_cfg_int(L"BitDepth", 10, ini_path);
+    if (g_cfg.bit_depth != 16) g_cfg.bit_depth = 10; // only 10-bit and 16-bit are valid
     if (g_cfg.blank_check_mode < 0) g_cfg.blank_check_mode = 0;
     if (g_cfg.blank_check_mode > 3) g_cfg.blank_check_mode = 3;
 
@@ -422,8 +433,8 @@ static void dbg_init(void) {
     SYSTEMTIME st; GetLocalTime(&st);
     fprintf(g_dbg, "\n===== jxlshot run started %04d-%02d-%02d %02d:%02d:%02d =====\n",
             st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-    fprintf(g_dbg, "[config] effort=%d lossless=%d distance=%.2f blank_check=%d multimonitor=%s disable_kbd_hook=%d\n",
-            g_cfg.effort, g_cfg.lossless, g_cfg.distance, g_cfg.blank_check_mode,
+    fprintf(g_dbg, "[config] effort=%d bit_depth=%d lossless=%d distance=%.2f blank_check=%d multimonitor=%s disable_kbd_hook=%d\n",
+            g_cfg.effort, g_cfg.bit_depth, g_cfg.lossless, g_cfg.distance, g_cfg.blank_check_mode,
             g_cfg.multimonitor ? "separateimages" : "focusmonitor", g_cfg.disable_keyboard_hook);
 
     fprintf(g_dbg, "[config] log file: %ls\n", log_path);
@@ -1212,7 +1223,7 @@ static const float *half_to_float_lut(void) {
     return g_half2float_lut;
 }
 
-static uint16_t pq_encode(float nits_norm) {          /* input: nits / 10000 */
+static uint16_t pq_encode(float nits_norm, uint32_t maxval) { /* input: nits / 10000 */
     const float m1 = 0.1593017578125f, m2 = 78.84375f;
     const float c1 = 0.8359375f, c2 = 18.8515625f, c3 = 18.6875f;
     if (nits_norm < 0) nits_norm = 0;
@@ -1220,10 +1231,10 @@ static uint16_t pq_encode(float nits_norm) {          /* input: nits / 10000 */
     float p = powf(nits_norm, m1);
     float e = powf((c1 + c2 * p) / (1.0f + c3 * p), m2);
     if (e > 1) e = 1;
-    return (uint16_t)(e * 65535.0f + 0.5f);
+    return (uint16_t)(e * (float)maxval + 0.5f);
 }
 
-/* scRGB FP16 (6 bytes/px) -> PQ Rec.2020 UINT16 (6 bytes/px) */
+/* scRGB FP16 (6 bytes/px) -> PQ Rec.2020 UINT16 (6 bytes/px), 10 or 16 bit range */
 
 // One contiguous pixel range of the conversion. The per-pixel math is pure
 // (pq_encode has no globals, the LUT is read-only after InitOnce), so slices
@@ -1231,6 +1242,7 @@ static uint16_t pq_encode(float nits_norm) {          /* input: nits / 10000 */
 typedef struct {
     const uint16_t *h;
     uint16_t       *out;
+    uint32_t        maxval; // 1023 for 10-bit, 65535 for 16-bit
     size_t          start, end;
 } PqSlice;
 
@@ -1245,9 +1257,9 @@ static void pq_convert_slice(const PqSlice *s) {
         float R = 0.627404f*r + 0.329283f*g + 0.043313f*b;
         float G = 0.069097f*r + 0.919540f*g + 0.011362f*b;
         float B = 0.016391f*r + 0.088013f*g + 0.895595f*b;
-        out[i*3+0] = pq_encode(R);
-        out[i*3+1] = pq_encode(G);
-        out[i*3+2] = pq_encode(B);
+        out[i*3+0] = pq_encode(R, s->maxval);
+        out[i*3+1] = pq_encode(G, s->maxval);
+        out[i*3+2] = pq_encode(B, s->maxval);
     }
 }
 
@@ -1256,7 +1268,7 @@ static DWORD WINAPI pq_convert_worker(LPVOID param) {
     return 0;
 }
 
-static uint16_t *scrgb_to_pq2020(const uint8_t *src, size_t npix) {
+static uint16_t *scrgb_to_pq2020(const uint8_t *src, size_t npix, uint32_t maxval) {
     uint16_t *out = (uint16_t *)malloc(npix * 6);
     if (!out) return NULL;
 
@@ -1274,7 +1286,7 @@ static uint16_t *scrgb_to_pq2020(const uint8_t *src, size_t npix) {
     if (npix < 262144) nthreads = 1; // under ~512x512: not worth it
 
     if (nthreads <= 1) {
-        PqSlice s = { (const uint16_t *)src, out, 0, npix };
+        PqSlice s = { (const uint16_t *)src, out, maxval, 0, npix };
         pq_convert_slice(&s);
         return out;
     }
@@ -1290,6 +1302,7 @@ static uint16_t *scrgb_to_pq2020(const uint8_t *src, size_t npix) {
         if (a >= b) continue;
         slices[n].h = (const uint16_t *)src;
         slices[n].out = out;
+        slices[n].maxval = maxval;
         slices[n].start = a;
         slices[n].end = b;
         th[n] = CreateThread(NULL, 0, pq_convert_worker, &slices[n], 0, NULL);
@@ -1305,6 +1318,7 @@ static uint16_t *scrgb_to_pq2020(const uint8_t *src, size_t npix) {
 
 static int encode_jxl_identity(const uint8_t *rgb, int w, int h, int is_hdr, int lossless, float distance, uint8_t **out_buf, size_t *out_size) {
     int ok = 0;
+    int hdr_bits = (g_cfg.bit_depth == 16) ? 16 : 10;
     uint8_t *buf = NULL;
     uint16_t *pq_buf = NULL; // holds the PQ/Rec.2100 converted copy for HDR
     JxlEncoderStatus st;
@@ -1340,20 +1354,20 @@ static int encode_jxl_identity(const uint8_t *rgb, int w, int h, int is_hdr, int
     fmt.endianness = JXL_NATIVE_ENDIAN;
     fmt.align = 0;
 
-// HDR is now converted from scRGB FP16 to 16-bit integer
+// HDR is converted from scRGB FP16 to 10-bit (default) or 16-bit integer
 // PQ / Rec.2100 (Rec.2020 primaries) before encoding.
     if (is_hdr) {
 #ifdef DEBUG
         t_stage = now_ms();
 #endif
-        pq_buf = scrgb_to_pq2020(rgb, (size_t)w * h);
+        pq_buf = scrgb_to_pq2020(rgb, (size_t)w * h, (hdr_bits == 10) ? 1023u : 65535u);
         if (!pq_buf) goto done;
 #ifdef DEBUG
         dbg("bench jxl: scRGB->PQ Rec.2020 conversion = %.2f ms", now_ms() - t_stage);
 #endif
         rgb = (const uint8_t *)pq_buf;
 
-        info.bits_per_sample = 16;
+        info.bits_per_sample = (uint32_t)hdr_bits;
         info.exponent_bits_per_sample = 0; // integer samples now (was 5 = float16)
         info.intensity_target = 10000.0f;  // PQ peak
         fmt.data_type = JXL_TYPE_UINT16;   // was JXL_TYPE_FLOAT16
@@ -1428,10 +1442,20 @@ static int encode_jxl_identity(const uint8_t *rgb, int w, int h, int is_hdr, int
             goto done;
         }
     }
+    if (is_hdr) {
+        JxlBitDepth bd;
+        bd.type = JXL_BIT_DEPTH_FROM_CODESTREAM;
+        bd.bits_per_sample = (uint32_t)hdr_bits;
+        bd.exponent_bits_per_sample = 0;
+        if (JxlEncoderSetFrameBitDepth(fs, &bd) != JXL_ENC_SUCCESS) {
+            dbg("jxl: SetFrameBitDepth(%d) failed", hdr_bits);
+            goto done;
+        }
+    }
     if (JxlEncoderFrameSettingsSetOption(fs, JXL_ENC_FRAME_SETTING_EFFORT, g_cfg.effort) != JXL_ENC_SUCCESS) {
         dbg("jxl: SetOption(EFFORT=%d) failed", g_cfg.effort);
     }
-    dbg("jxl: effort=%d lossless=%d distance=%.2f", g_cfg.effort, lossless, distance);
+    dbg("jxl: effort=%d bit_depth=%d lossless=%d distance=%.2f", g_cfg.effort, is_hdr ? hdr_bits : 8, lossless, distance);
 
     size_t npix = (size_t)w * h;
     size_t bytes_per_pixel = is_hdr ? 6 : 3;
