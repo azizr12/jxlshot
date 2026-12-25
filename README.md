@@ -17,7 +17,7 @@
 
 - there is also keyboard shortcut you either press **`Print Screen`** key to capture full screenshot or **`Ctrl` + `Print Screen`** to pick a region to screenshot or use them from tray menu(you have the freedom to change combo keys from settings)
 
-- and it has also config for controlling lossy compression or keep lossless as default from setttings (Effort 1 is the default for fast screenshots)
+- and it has also config for controlling lossy compression or keep lossless as default from setttings (Effort 3 is the default for fast screenshots)
 
 - also there is HDR support too, alongside DPI and colors support, and multi-monitor.
 
